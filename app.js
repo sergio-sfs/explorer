@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '3.10', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
+const VERSION = '3.11', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
 const HOMEAPP = !!document.querySelector('meta[name=explorer-home]'); // versione indipendente per la schermata Home
 const VTEXT = `Explorer versione ${VERSION} del ${VERSION_DATE}`;
 /* ---------- utilità ---------- */
@@ -8,6 +8,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const PATHS = {
   dir: 'M3 6h6l2 2h10v11H3z', file: 'M6 3h8l4 4v14H6zM14 3v4h4', doc: 'M6 3h8l4 4v14H6zM9 11h6M9 14h6M9 17h4', sheet: 'M4 4h16v16H4zM4 10h16M4 15h16M10 4v16',
   pdf: 'M6 3h8l4 4v14H6zM9 17c4-2 5-6 3-7s-2 5 4 5', img: 'M3 5h18v14H3zM3 16l5-5 5 5 3-3 5 4M16 9h.01', av: 'M4 5h16v14H4zM10 9l5 3-5 3z',
+  copy: 'M8 8h12v13H8zM16 8V3H4v13h4',
   up: 'M12 19V5M6 11l6-6 6 6', re: 'M20 11a8 8 0 1 0-2 6M20 5v6h-6', plus: 'M12 5v14M5 12h14', find: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5', cmp: 'M4 4h6v16H4zM14 4h6v16h-6z', back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', x: 'M6 6l12 12M18 6L6 18', more: 'M5 12h.01M12 12h.01M19 12h.01', clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l-3 2', people: 'M9 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM3 19c0-4 12-4 12 0zM16 6a3 3 0 0 1 0 5M18 19h3c0-2-1-3-3-4', star: 'M12 3l3 6 6 1-4.500 4 1 6-5.500-3-5.500 3 1-6L3 10l6-1z', phone: 'M7 2h10v20H7zM11 19h2', pcs: 'M3 4h18v12H3zM8 20h8M12 16v4', cloud: 'M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9a4.500 4.500 0 0 0 1 9z'
 };
 const icon = n => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', PATHS[n]); s.append(p); return s; };
@@ -374,7 +375,7 @@ function draw(p) {
       ...(p.src !== 'mem' && can('move') ? others.filter(k => panes[k].src === p.src).map(k => btn('Sposta in ' + (k + 1), () => transfer(p, c, panes[k], true))) : []),
       count === 1 && p.src !== 'mem' && can('move') ? btn('Sposta…', () => { setCount(2); show(1); toast('Apri qui la cartella di destinazione, poi torna al riquadro 1 e tocca “Sposta in 2”.', 9000); }) : null,
       c.length === 2 && !c.some(x => x.dir) ? btn('Confronta i due', () => { compareFiles(c[0], c[1]); $('#cpick').hidden = true; }) : null, one && !c[0].dir && downloads ? btn('Scarica', () => download(c[0])) : null,
-      one && can('edit') ? btn('Rinomina', () => rename(p, c[0])) : null, can('trash') ? btn(p.src === 'mem' ? "Togli dall'elenco" : 'Elimina', () => remove(p, c)) : null, btn('Deseleziona', () => { p.sel.clear(); rows(); })].filter(Boolean));
+      one && can('edit') ? btn('Rinomina', () => rename(p, c[0])) : null, can('trash') ? btn(p.src === 'mem' ? "Togli dall'elenco" : 'Elimina', () => remove(p, c)) : null, btn('Percorso', () => showPath(c)), btn('Deseleziona', () => { p.sel.clear(); rows(); })].filter(Boolean));
   };
   function rows() {
     acts.hidden = true;
@@ -400,9 +401,10 @@ function draw(p) {
     drawActs();
   }
   p.rows = rows; const tip = HOMEAPP && mobile && !(navigator.standalone || matchMedia('(display-mode: standalone)').matches) ? el('p', { className: 'tip', textContent: 'Per conservare le cartelle aggiungi Explorer alla schermata Home (Condividi, poi “Aggiungi alla schermata Home”) e aprilo sempre da lì.' }) : '';
-  s.replaceChildren(bar, cr, el('div', { className: 'filter' }, icon('find'), fi), tip, list, acts); rows(); cr.scrollLeft = 1e5;
+  s.replaceChildren(bar, cr, el('div', { className: 'filter' }, icon('find'), fi), p.src === 'home' ? '' : pathBar(p), tip, list, acts); rows(); cr.scrollLeft = 1e5;
   s.dataset.at = p.src + here(p).id; if (same) list.scrollTop = pos; drawTabs(); dock();
 }
+const pathBar = p => { const t = folderPath(p), s = el('span', { textContent: t, title: t }); return el('div', { className: 'pth' }, s, ibtn('copy', 'Copia percorso', () => copyText(t))); };
 const closeBtn = p => count > 1 ? ibtn('x', 'Chiudi riquadro ' + (panes.indexOf(p) + 1), () => closePane(p)) : '';
 function closePane(p) {
   const i = panes.indexOf(p); if (count < 2 || i < 0) return; closeView(p); clearTimeout(p.slow); const e = paneEls[i], seq = p.seq + 1; Object.assign(p, newPane({ src: 'home', path: [HOME] }), { seq, gate: null, wait: false });
@@ -448,6 +450,7 @@ function menu(p, s) {
   if (HOMEAPP && p.src === 'drive' && [...memKids.get('').values()].some(x => x.place === 'Google Drive')) add('File scelti a mano', () => go(p, [topOf('Google Drive')], 'mem'));
   if (HOMEAPP && p.src === 'drive' && driveOn() && !driveRW()) add('Attiva modifiche su Drive', async () => { if (await ask({ title: 'Attivare le modifiche?', text: 'Google ti chiederà di accedere di nuovo e di permettere a Explorer di modificare i file di Drive. Explorer lo farà solo quando lo chiedi tu, e ciò che elimini va nel cestino di Drive.', ok: 'Accedi con Google' })) glogin().catch(e => toast(errText(e))); });
   if (HOMEAPP && p.src === 'drive' && driveOn()) add('Scollega Google Drive', async () => { if (!await ask({ title: 'Scollegare Google Drive?', text: 'Explorer non potrà più leggere il tuo Drive finché non accedi di nuovo. I file su Drive non cambiano.', ok: 'Scollega' })) return; net('https://oauth2.googleapis.com/revoke', { method: 'POST', body: new URLSearchParams({ token: gauth.refresh }) }).catch(() => { }); gsave({ refresh: null, access: null, exp: null }); gchanged(); });
+  if (p.src !== 'home') add('Copia percorso cartella', () => copyText(folderPath(p)));
   if (p.src !== 'home') { sep(); for (const [k, t] of [['name', 'Ordina per nome'], ['date', 'Ordina per data'], ['size', 'Ordina per dimensione'], ['type', 'Ordina per tipo']]) add(t, () => { p.sort = k; save(); draw(p); }, p.sort === k); }
   m.append(el('div', { className: 'phone' }, el('hr'), el('p', { textContent: 'Riquadri aperti' }), el('div', { className: 'seg' }, ...[1, 2, 3, 4].map(n => { const b = btn(String(n), () => { closeMenu(); setCount(n); }); b.setAttribute('aria-pressed', n === count); b.setAttribute('aria-label', n + (n === 1 ? ' riquadro' : ' riquadri')); return b; }))));
   m.append(el('hr')); if (HOMEAPP) { add('Apri versione Claude', openClaude); if (localStorage.getItem(CKEY)) add('Cambia link versione Claude', () => openClaude(true)); } add('Aiuto', help); m.append(el('p', { textContent: VTEXT })); s.append(m); m.querySelector('button')?.focus();
@@ -573,7 +576,22 @@ async function render(r, v, live) {
 }
 function drawView(p, s) {
   const it = p.view.item, i = panes.indexOf(p);
-  s.replaceChildren(el('div', { className: 'vh' }, ibtn('back', 'Indietro', () => { p.seq++; up(p); if (!p.items) load(p); }), el('strong', { textContent: it.name, title: it.name }), downloads ? btn('Scarica', () => download(it)) : null, /^https:\/\//.test(it.url || '') ? el('a', { href: it.url, target: '_blank', rel: 'noopener', textContent: 'Apri in Drive' }) : null, closeBtn(p)), el('div', { className: 'view' }, p.view.node)); s.dataset.at = ''; drawTabs(); dock();
+  s.replaceChildren(el('div', { className: 'vh' }, ibtn('back', 'Indietro', () => { p.seq++; up(p); if (!p.items) load(p); }), el('strong', { textContent: it.name, title: it.name }), ibtn('copy', 'Percorso', () => showPath([it])), downloads ? btn('Scarica', () => download(it)) : null, /^https:\/\//.test(it.url || '') ? el('a', { href: it.url, target: '_blank', rel: 'noopener', textContent: 'Apri in Drive' }) : null, closeBtn(p)), el('div', { className: 'view' }, p.view.node)); s.dataset.at = ''; drawTabs(); dock();
+}
+
+/* ---------- percorso completo ---------- */
+const diskPath = id => /^[A-Za-z]:/.test(id) ? id.replace(/\//g, '\\') : id;
+const names = path => path.filter(c => c.id !== '@home').map(c => c.name).join('/');
+const folderPath = p => p.src === 'pc' && here(p).id !== '@pc' ? diskPath(here(p).id) : names(p.path);
+const fullPath = async it => it.src === 'pc' ? diskPath(it.id) : names(await SRC[it.src].locate(it)) + '/' + it.name;
+const copyText = (t, box) => navigator.clipboard.writeText(t).then(() => { if (box) $('#path').close(); toast('Copiato.'); }, () => { if (box) { box.focus(); box.select(); toast('Tieni premuto sul testo e scegli Copia.'); } else showText('Percorso', t); });
+function showText(title, text, links = '') {
+  const d = $('#path'), t = d.querySelector('textarea'); d.querySelector('h2').textContent = title; t.value = text; t.rows = Math.min(10, Math.max(3, text.split('\n').length + 1));
+  d.querySelector('.ab').replaceChildren(btn('Chiudi', () => d.close()), links ? btn('Copia link', () => { t.value = links; copyText(links, t); }) : '', btn('Copia percorso', () => { t.value = text; copyText(text, t); }, { className: 'main' })); if (!d.open) d.showModal();
+}
+async function showPath(items) {
+  toast('Leggo il percorso…', 0);
+  try { const l = []; for (const it of items) l.push(await fullPath(it)); $('#toast').hidden = true; showText(items.length === 1 ? items[0].name : items.length + ' percorsi', l.join('\n'), items.map(x => x.url).filter(u => /^https:\/\//.test(u || '')).join('\n')); } catch (e) { toast(errText(e)); }
 }
 
 /* ---------- versione dentro Claude: il link è personale, quindi lo incolla l'utente e resta sul dispositivo ---------- */
@@ -589,6 +607,7 @@ async function openClaude(change) {
 const HELP = [
   ['Aggiungere e aggiornare cartelle', ['In Posizioni apri “Su questo dispositivo” o un cloud e tocca “Aggiungi file” o “Aggiungi cartella”.', 'Explorer ne tiene una copia. Gli originali non cambiano.', 'Per vedere le novità tocca la freccia circolare accanto alla cartella e sceglila di nuovo.', 'Per togliere una copia: “…”, “Seleziona”, tocca la cartella e poi “Togli dall\'elenco”.']],
   ['Cercare', ['Scrivi in “Cerca” per filtrare la cartella aperta.', 'Tocca “Cerca … ovunque” in fondo all\'elenco per cercare in tutte le posizioni collegate.', 'Attiva “Anche nel contenuto” per cercare dentro i documenti.']],
+  ['Percorso completo', ['Sotto “Cerca” vedi il percorso della cartella aperta: il pulsante accanto lo copia.', 'Per un file o più: “…”, “Seleziona”, tocca i file e poi “Percorso”. Lo trovi anche nei risultati della ricerca e nel file aperto.', 'Per i file di Google Drive puoi copiare anche il link.', 'Su iPhone, OneDrive e iCloud il percorso parte dalla cartella che hai scelto: quello interno non viene comunicato. Sul computer è quello vero del disco.']],
   ['Più riquadri e confronto', ['Apri “…” e scegli da 1 a 4 riquadri. Sul telefono scorri di lato per passare dall\'uno all\'altro; la X ne chiude uno.', 'Apri un file o una cartella in due riquadri e tocca “Confronta”: vedi cosa cambia.']],
   ['Google Drive', [...(HOMEAPP ? ['La prima volta apri Google Drive in Posizioni e segui i passaggi.', 'Se leggi “sola lettura”, apri Google Drive, tocca “…” e poi “Attiva modifiche su Drive”.'] : []), 'Nuova cartella e caricamento: “…” dentro una cartella di Drive.', 'Rinominare o eliminare: “…”, “Seleziona”, tocca il file e scegli. Gli eliminati vanno nel cestino di Drive.', 'Spostare: seleziona il file, tocca “Sposta…”, apri la destinazione nel riquadro 2, torna al riquadro 1 e tocca “Sposta in 2”.']],
   ['File dell\'iPhone e iCloud', ['Qui li vedi, cerchi e confronti, ma non puoi modificare gli originali: usa l\'app File di Apple.', 'In File tocca “Sfoglia” e scegli iCloud Drive o iPhone. Tieni premuto un file per Rinomina, Sposta o Elimina.', 'I file eliminati si recuperano da “Sfoglia”, “Eliminati di recente”.', 'Poi torna in Explorer e aggiorna la cartella.']],
@@ -613,7 +632,7 @@ async function search() {
   const id = ++run, text = $('#sq').value.trim(), ty = $('#st').value, deep = $('#sc').checked, sc = $('#ss').value, out = $('#sr'), stop = () => id !== run;
   if (!text) return $('#sq').focus();
   out.replaceChildren(); const notes = []; let n = 0, scanned = 0; const seen = new Set(), stat = () => { if (!stop()) $('#sst').textContent = `Cerco… ${n} risultati${scanned ? `, ${scanned} elementi esaminati` : ''}`; }; stat(); $('#sgo').textContent = 'Ferma';
-  const add = (it, where) => { const k = it.src + it.id; if (stop() || seen.has(k) || (ty && kind(it) !== ty) || n >= 500) return; seen.add(k); n++; out.append(el('div', { className: 'hit' }, icon(kind(it)), el('span', {}, el('b', { textContent: it.name }), el('small', { textContent: [where, fmtSize(it.size), fmtDate(it.mtime)].filter(Boolean).join(' · ') })), el('div', {}, ...[...Array(count).keys()].map(k => { const b = btn(String(k + 1), () => openHit(it, k)); b.setAttribute('aria-label', 'Apri nel riquadro ' + (k + 1)); b.title = 'Apri nel riquadro ' + (k + 1); return b; }), btn('Cartella', () => openHit(it, active < count ? active : 0, true))))); stat(); };
+  const add = (it, where) => { const k = it.src + it.id; if (stop() || seen.has(k) || (ty && kind(it) !== ty) || n >= 500) return; seen.add(k); n++; out.append(el('div', { className: 'hit' }, icon(kind(it)), el('span', {}, el('b', { textContent: it.name }), el('small', { textContent: [it.src === 'mem' ? names([topOf(memKids.get('').get(it.id.split('/')[0])?.place), ...it.id.split('/').slice(0, -1).map((n, i) => ({ id: n, name: i ? n : memKids.get('').get(n)?.name || n }))]) + (/nel contenuto/.test(where) ? ' · nel contenuto' : '') : it.src === 'pc' ? diskPath(where) : where, fmtSize(it.size), fmtDate(it.mtime)].filter(Boolean).join(' · ') })), el('div', {}, ...[...Array(count).keys()].map(k => { const b = btn(String(k + 1), () => openHit(it, k)); b.setAttribute('aria-label', 'Apri nel riquadro ' + (k + 1)); b.title = 'Apri nel riquadro ' + (k + 1); return b; }), btn('Cartella', () => openHit(it, active < count ? active : 0, true)), btn('Percorso', () => showPath([it]))))); stat(); };
   const words = text.toLowerCase().split(/\s+/), hit = s => { const l = s.toLowerCase(); return words.every(w => l.includes(w)); };
   const onDrive = async folder => {
     await ready.mcp; let qy = deep ? `fullText contains '${q(text)}'` : words.map(w => `${QNAME} contains '${q(w)}'`).join(' and ');
