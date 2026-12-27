@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '3.11', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
+const VERSION = '3.12', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
 const HOMEAPP = !!document.querySelector('meta[name=explorer-home]'); // versione indipendente per la schermata Home
 const VTEXT = `Explorer versione ${VERSION} del ${VERSION_DATE}`;
 /* ---------- utilità ---------- */
@@ -51,6 +51,19 @@ const lib = (url, name) => libs[url] ??= new Promise((ok, no) => document.head.a
 async function pdfDoc(bytes) { const p = await lib('pdfjs-dist@3.11.174/build/pdf.min.js', 'pdfjsLib'); p.GlobalWorkerOptions.workerSrc = (HOMEAPP ? 'lib/' : 'https://cdn.jsdelivr.net/npm/') + 'pdfjs-dist@3.11.174/build/pdf.worker.min.js'; return p.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise; }
 const XLSX_ = () => lib('xlsx@0.18.5/dist/xlsx.full.min.js', 'XLSX');
 const mammoth_ = () => lib('mammoth@1.8.0/mammoth.browser.min.js', 'mammoth');
+/* nomi: maiuscole e accenti non contano; con * e ? il modello vale per tutto il nome, come in Windows */
+const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const isWild = t => /[*?]/.test(t);
+function wildcard(t) {
+  const parts = fold(t.trim()).split(/\*+/).map(x => [...x]), last = parts.length - 1; // confronto a pezzi: resta veloce anche con molti *
+  return name => {
+    const n = [...fold(name)], at = (part, i) => part.every((c, k) => c === '?' ? i + k < n.length : n[i + k] === c);
+    if (!last) return n.length === parts[0].length && at(parts[0], 0);
+    const end = n.length - parts[last].length; let i = parts[0].length; if (end < i || !at(parts[0], 0) || !at(parts[last], end)) return false;
+    for (const part of parts.slice(1, last)) { while (i + part.length <= end && !at(part, i)) i++; if (i + part.length > end) return false; i += part.length; }
+    return true;
+  };
+}
 const b64bytes = s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/').replace(/\s/g, '')), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
 const toB64 = u => { let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); return btoa(s); };
 async function pool(list, n, fn) { let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < list.length) { const k = i++; await fn(list[k], k); } })); }
@@ -126,10 +139,10 @@ const driveOn = () => HOMEAPP ? !!gauth.refresh : !!mcp;
 const call = async (tool, input, opt) => { if (HOMEAPP) return gcall(tool, input); if (!mcp) throw new Error('Google Drive non è disponibile in questa vista.'); return mcp.callTool(DRIVE, tool, input, opt); };
 const fromDrive = f => ({ src: 'drive', id: f.id, name: f.title || '(senza nome)', dir: f.mimeType === G + 'folder', mime: f.mimeType, native: (f.mimeType || '').startsWith(G), size: (f.mimeType || '').startsWith(G) || f.fileSize == null ? null : +f.fileSize, mtime: Date.parse(f.modifiedTime) || 0, url: f.viewUrl, caps: f.capabilities || {}, parent: f.parentId });
 const q = s => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-async function driveQuery(query, { orderBy, max = 1000, onPage, stop } = {}) {
+async function driveQuery(query, { orderBy, max = 1000, onPage, stop, pageSize = 100 } = {}) {
   const out = new Map(); let pageToken;
   do {
-    const input = { query, pageSize: 100, excludeContentSnippets: true }; if (orderBy) input.orderBy = orderBy; if (pageToken) input.pageToken = pageToken;
+    const input = { query, pageSize, excludeContentSnippets: true }; if (orderBy) input.orderBy = orderBy; if (pageToken) input.pageToken = pageToken;
     const r = (await call('search_files', input, { cache: false })).payload || {};
     const page = (r.files || []).map(fromDrive).filter(f => !out.has(f.id)); page.forEach(f => out.set(f.id, f)); await onPage?.(page); pageToken = r.nextPageToken;
   } while (pageToken && out.size < max && !stop?.());
@@ -337,7 +350,7 @@ const withHome = path => path[0].id === '@home' ? path : [HOME, ...path];
 const go = (p, path, src = p.src) => { p.path = withHome(path); p.src = here(p).id === '@home' ? 'home' : src; p.filter = ''; return load(p); };
 const up = p => { if (p.view) { closeView(p); draw(p); } else if (p.path.length > 1) go(p, p.path.slice(0, -1)); };
 const COLL = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
-const visible = p => sorted(p, (p.items || []).filter(i => i.name.toLowerCase().includes(p.filter.trim().toLowerCase())));
+const visible = p => { const f = p.filter.trim(), ok = isWild(f) ? wildcard(f) : n => fold(n).includes(fold(f)); return sorted(p, (p.items || []).filter(i => ok(i.name))); };
 function sorted(p, l) {
   const a = l.slice();
   if (here(p).id === '@recent' && p.sort === 'name' || here(p).id === '@pc' || p.src === 'home') return a;
@@ -606,7 +619,7 @@ async function openClaude(change) {
 /* ---------- aiuto ---------- */
 const HELP = [
   ['Aggiungere e aggiornare cartelle', ['In Posizioni apri “Su questo dispositivo” o un cloud e tocca “Aggiungi file” o “Aggiungi cartella”.', 'Explorer ne tiene una copia. Gli originali non cambiano.', 'Per vedere le novità tocca la freccia circolare accanto alla cartella e sceglila di nuovo.', 'Per togliere una copia: “…”, “Seleziona”, tocca la cartella e poi “Togli dall\'elenco”.']],
-  ['Cercare', ['Scrivi in “Cerca” per filtrare la cartella aperta.', 'Tocca “Cerca … ovunque” in fondo all\'elenco per cercare in tutte le posizioni collegate.', 'Attiva “Anche nel contenuto” per cercare dentro i documenti.']],
+  ['Cercare', ['Scrivi in “Cerca” per filtrare la cartella aperta.', 'Tocca “Cerca … ovunque” in fondo all\'elenco per cercare in tutte le posizioni collegate.', 'Con * e ? cerchi per modello, come in Windows: * vale per qualsiasi testo, ? per un solo carattere. “*fatt*.pdf” trova i PDF con “fatt” nel nome, “fatt*” quelli che iniziano così.', 'Maiuscole e accenti non contano.', 'Su Google Drive, senza *, si trova solo l\'inizio delle parole: per cercare anche in mezzo scrivi *parola*. Può richiedere più tempo.', 'Attiva “Anche nel contenuto” per cercare dentro i documenti (senza * e ?).']],
   ['Percorso completo', ['Sotto “Cerca” vedi il percorso della cartella aperta: il pulsante accanto lo copia.', 'Per un file o più: “…”, “Seleziona”, tocca i file e poi “Percorso”. Lo trovi anche nei risultati della ricerca e nel file aperto.', 'Per i file di Google Drive puoi copiare anche il link.', 'Su iPhone, OneDrive e iCloud il percorso parte dalla cartella che hai scelto: quello interno non viene comunicato. Sul computer è quello vero del disco.']],
   ['Più riquadri e confronto', ['Apri “…” e scegli da 1 a 4 riquadri. Sul telefono scorri di lato per passare dall\'uno all\'altro; la X ne chiude uno.', 'Apri un file o una cartella in due riquadri e tocca “Confronta”: vedi cosa cambia.']],
   ['Google Drive', [...(HOMEAPP ? ['La prima volta apri Google Drive in Posizioni e segui i passaggi.', 'Se leggi “sola lettura”, apri Google Drive, tocca “…” e poi “Attiva modifiche su Drive”.'] : []), 'Nuova cartella e caricamento: “…” dentro una cartella di Drive.', 'Rinominare o eliminare: “…”, “Seleziona”, tocca il file e scegli. Gli eliminati vanno nel cestino di Drive.', 'Spostare: seleziona il file, tocca “Sposta…”, apri la destinazione nel riquadro 2, torna al riquadro 1 e tocca “Sposta in 2”.']],
@@ -629,16 +642,18 @@ function openSearch() {
 }
 const TYPEQ = { doc: ["'" + G + "document'", "'application/msword'", "'" + OX + "wordprocessingml.document'", "'text/plain'"], sheet: ["'" + G + "spreadsheet'", "'application/vnd.ms-excel'", "'" + OX + "spreadsheetml.sheet'", "'text/csv'"], pdf: ["'application/pdf'"], dir: ["'" + G + "folder'"] };
 async function search() {
-  const id = ++run, text = $('#sq').value.trim(), ty = $('#st').value, deep = $('#sc').checked, sc = $('#ss').value, out = $('#sr'), stop = () => id !== run;
+  const id = ++run, text = $('#sq').value.trim().normalize('NFC'), ty = $('#st').value, wild = isWild(text), deep = $('#sc').checked && !wild, sc = $('#ss').value, out = $('#sr'), stop = () => id !== run;
   if (!text) return $('#sq').focus();
   out.replaceChildren(); const notes = []; let n = 0, scanned = 0; const seen = new Set(), stat = () => { if (!stop()) $('#sst').textContent = `Cerco… ${n} risultati${scanned ? `, ${scanned} elementi esaminati` : ''}`; }; stat(); $('#sgo').textContent = 'Ferma';
   const add = (it, where) => { const k = it.src + it.id; if (stop() || seen.has(k) || (ty && kind(it) !== ty) || n >= 500) return; seen.add(k); n++; out.append(el('div', { className: 'hit' }, icon(kind(it)), el('span', {}, el('b', { textContent: it.name }), el('small', { textContent: [it.src === 'mem' ? names([topOf(memKids.get('').get(it.id.split('/')[0])?.place), ...it.id.split('/').slice(0, -1).map((n, i) => ({ id: n, name: i ? n : memKids.get('').get(n)?.name || n }))]) + (/nel contenuto/.test(where) ? ' · nel contenuto' : '') : it.src === 'pc' ? diskPath(where) : where, fmtSize(it.size), fmtDate(it.mtime)].filter(Boolean).join(' · ') })), el('div', {}, ...[...Array(count).keys()].map(k => { const b = btn(String(k + 1), () => openHit(it, k)); b.setAttribute('aria-label', 'Apri nel riquadro ' + (k + 1)); b.title = 'Apri nel riquadro ' + (k + 1); return b; }), btn('Cartella', () => openHit(it, active < count ? active : 0, true)), btn('Percorso', () => showPath([it]))))); stat(); };
-  const words = text.toLowerCase().split(/\s+/), hit = s => { const l = s.toLowerCase(); return words.every(w => l.includes(w)); };
+  const words = text.toLowerCase().split(/\s+/), fw = words.map(fold), hit = wild ? wildcard(text) : s => { const l = fold(s); return fw.every(w => l.includes(w)); }; if (wild && $('#sc').checked) notes.push('* e ? valgono solo per i nomi, non per il contenuto');
   const onDrive = async folder => {
-    await ready.mcp; let qy = deep ? `fullText contains '${q(text)}'` : words.map(w => `${QNAME} contains '${q(w)}'`).join(' and ');
+    await ready.mcp; const start = /^[a-z0-9]{2,}/i.exec(text)?.[0]; // Drive cerca solo l'inizio delle parole: con * e ? si leggono i nomi e si filtrano qui
+    let qy = wild ? (start ? `${QNAME} contains '${start}'` : `mimeType != 'application/x-nessuno'`) : deep ? `fullText contains '${q(text)}'` : words.map(w => `${QNAME} contains '${q(w)}'`).join(' and ');
     if (TYPEQ[ty]) qy += ` and (${TYPEQ[ty].map(m => 'mimeType = ' + m).join(' or ')})`; else if (ty === 'img') qy += " and mimeType contains 'image/'"; else if (ty === 'av') qy += " and (mimeType contains 'video/' or mimeType contains 'audio/')";
     if (folder && folder !== 'root') qy += folder === '@shared' ? ' and sharedWithMe = true' : folder === '@star' ? ' and starred = true' : folder[0] === '@' || HOMEAPP ? '' : ` and '${q(folder)}' in ancestors`;
-    await driveQuery(qy, { max: 500, stop, onPage: async pg => { for (const f of pg) if (!HOMEAPP || !folder || folder === 'root' || folder[0] === '@' || await ginside(f, folder)) add(f, 'Google Drive'); } });
+    const res = await driveQuery(qy, { max: wild ? (HOMEAPP ? 50000 : 5000) : 500, pageSize: wild && HOMEAPP ? 1000 : 100, stop: () => stop() || n >= 500, onPage: async pg => { if (wild) { scanned += pg.length; stat(); } for (const f of pg) if ((!wild || hit(f.name)) && (!HOMEAPP || !folder || folder === 'root' || folder[0] === '@' || await ginside(f, folder))) add(f, 'Google Drive'); } });
+    if (wild && res.partial && !stop() && n < 500) notes.push(`Google Drive: controllati solo i primi ${res.length} elementi`);
   };
   const walk = async (src, start, label) => {
     const S = SRC[src], todo = [start], done = new Set();
