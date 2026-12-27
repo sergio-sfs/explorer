@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '3.9', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
+const VERSION = '3.10', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
 const HOMEAPP = !!document.querySelector('meta[name=explorer-home]'); // versione indipendente per la schermata Home
 const VTEXT = `Explorer versione ${VERSION} del ${VERSION_DATE}`;
 /* ---------- utilità ---------- */
@@ -396,7 +396,7 @@ function draw(p) {
       cb.onchange = () => { p.sel[cb.checked ? 'add' : 'delete'](it.id); r.classList.toggle('on', cb.checked); drawActs(); };
       r.ondragstart = e => { if (!p.sel.has(it.id)) { p.sel.clear(); p.sel.add(it.id); } e.dataTransfer.setData('application/x-explorer', String(i)); e.dataTransfer.effectAllowed = 'copy'; };
       return r;
-    }), v.length > p.shown ? btn(`Mostra altri (${v.length - p.shown})`, () => { p.shown += 500; rows(); }, { className: 'all' }) : '', p.items.partial ? el('p', { className: 'stat', textContent: 'Elenco parziale: usa Cerca per trovare il resto.' }) : '', p.src === 'mem' && memTop(here(p).id) && !p.filter ? el('div', { className: 'addrow' }, btn('Aggiungi file', () => pick(p, '#pf')), btn('Aggiungi cartella', () => pick(p, '#pd'))) : '', foot, p.src === 'home' ? el('p', { className: 'stat ver', textContent: VTEXT }) : '');
+    }), v.length > p.shown ? btn(`Mostra altri (${v.length - p.shown})`, () => { p.shown += 500; rows(); }, { className: 'all' }) : '', p.items.partial ? el('p', { className: 'stat', textContent: 'Elenco parziale: usa Cerca per trovare il resto.' }) : '', p.src === 'mem' && memTop(here(p).id) && !p.filter ? el('div', { className: 'addrow' }, btn('Aggiungi file', () => pick(p, '#pf')), btn('Aggiungi cartella', () => pick(p, '#pd'))) : '', foot, HOMEAPP && p.src === 'home' && !p.filter ? btn('Apri versione Claude', openClaude, { className: 'all' }) : '', p.src === 'home' ? el('p', { className: 'stat ver', textContent: VTEXT }) : '');
     drawActs();
   }
   p.rows = rows; const tip = HOMEAPP && mobile && !(navigator.standalone || matchMedia('(display-mode: standalone)').matches) ? el('p', { className: 'tip', textContent: 'Per conservare le cartelle aggiungi Explorer alla schermata Home (Condividi, poi “Aggiungi alla schermata Home”) e aprilo sempre da lì.' }) : '';
@@ -450,7 +450,7 @@ function menu(p, s) {
   if (HOMEAPP && p.src === 'drive' && driveOn()) add('Scollega Google Drive', async () => { if (!await ask({ title: 'Scollegare Google Drive?', text: 'Explorer non potrà più leggere il tuo Drive finché non accedi di nuovo. I file su Drive non cambiano.', ok: 'Scollega' })) return; net('https://oauth2.googleapis.com/revoke', { method: 'POST', body: new URLSearchParams({ token: gauth.refresh }) }).catch(() => { }); gsave({ refresh: null, access: null, exp: null }); gchanged(); });
   if (p.src !== 'home') { sep(); for (const [k, t] of [['name', 'Ordina per nome'], ['date', 'Ordina per data'], ['size', 'Ordina per dimensione'], ['type', 'Ordina per tipo']]) add(t, () => { p.sort = k; save(); draw(p); }, p.sort === k); }
   m.append(el('div', { className: 'phone' }, el('hr'), el('p', { textContent: 'Riquadri aperti' }), el('div', { className: 'seg' }, ...[1, 2, 3, 4].map(n => { const b = btn(String(n), () => { closeMenu(); setCount(n); }); b.setAttribute('aria-pressed', n === count); b.setAttribute('aria-label', n + (n === 1 ? ' riquadro' : ' riquadri')); return b; }))));
-  m.append(el('hr')); add('Aiuto', help); m.append(el('p', { textContent: VTEXT })); s.append(m); m.querySelector('button')?.focus();
+  m.append(el('hr')); if (HOMEAPP) { add('Apri versione Claude', openClaude); if (localStorage.getItem(CKEY)) add('Cambia link versione Claude', () => openClaude(true)); } add('Aiuto', help); m.append(el('p', { textContent: VTEXT })); s.append(m); m.querySelector('button')?.focus();
 }
 async function newFolder(p) { const n = await ask({ title: 'Nuova cartella', input: 'Nuova cartella', ok: 'Crea' }); if (!n) return; try { if (badName(n)) throw new Error('Il nome contiene caratteri non ammessi.'); if (p.items?.some(x => x.name.toLowerCase() === n.toLowerCase())) throw new Error('Esiste già un elemento con questo nome.'); await SRC[p.src].mkdir(here(p).id, n); load(p); } catch (e) { toast(errText(e)); } }
 function dock() {
@@ -576,6 +576,15 @@ function drawView(p, s) {
   s.replaceChildren(el('div', { className: 'vh' }, ibtn('back', 'Indietro', () => { p.seq++; up(p); if (!p.items) load(p); }), el('strong', { textContent: it.name, title: it.name }), downloads ? btn('Scarica', () => download(it)) : null, /^https:\/\//.test(it.url || '') ? el('a', { href: it.url, target: '_blank', rel: 'noopener', textContent: 'Apri in Drive' }) : null, closeBtn(p)), el('div', { className: 'view' }, p.view.node)); s.dataset.at = ''; drawTabs(); dock();
 }
 
+/* ---------- versione dentro Claude: il link è personale, quindi lo incolla l'utente e resta sul dispositivo ---------- */
+const CKEY = 'explorer.claude';
+async function openClaude(change) {
+  const url = localStorage.getItem(CKEY); if (url && change !== true) return el('a', { href: url, target: '_blank', rel: 'noopener' }).click();
+  const t = await ask({ title: 'Versione Claude', text: 'Incolla il link di Explorer in Claude. Serve solo la prima volta e resta su questo dispositivo.', input: '', ok: 'Salva' }); if (!t) return;
+  if (!/^https:\/\/claude\.ai\/\S+$/.test(t)) return toast('Il link deve iniziare con https://claude.ai/');
+  localStorage.setItem(CKEY, t); toast('Link salvato. Tocca di nuovo “Apri versione Claude”.');
+}
+
 /* ---------- aiuto ---------- */
 const HELP = [
   ['Aggiungere e aggiornare cartelle', ['In Posizioni apri “Su questo dispositivo” o un cloud e tocca “Aggiungi file” o “Aggiungi cartella”.', 'Explorer ne tiene una copia. Gli originali non cambiano.', 'Per vedere le novità tocca la freccia circolare accanto alla cartella e sceglila di nuovo.', 'Per togliere una copia: “…”, “Seleziona”, tocca la cartella e poi “Togli dall\'elenco”.']],
@@ -585,6 +594,7 @@ const HELP = [
   ['File dell\'iPhone e iCloud', ['Qui li vedi, cerchi e confronti, ma non puoi modificare gli originali: usa l\'app File di Apple.', 'In File tocca “Sfoglia” e scegli iCloud Drive o iPhone. Tieni premuto un file per Rinomina, Sposta o Elimina.', 'I file eliminati si recuperano da “Sfoglia”, “Eliminati di recente”.', 'Poi torna in Explorer e aggiorna la cartella.']],
   ['OneDrive', ['Anche qui vedi solo copie. Per modificare usa l\'app OneDrive.', '“+” aggiunge file e cartelle; i tre puntini accanto al file servono per rinominare, spostare o eliminare.', 'Poi torna in Explorer e aggiorna la cartella.']],
   ['PC e Mac', ['Per modificare i file del computer apri Explorer nell\'app Claude per computer e premi “Installa”.', 'Apri Explorer installato, scegli “Questo computer” e premi “Consenti”.', 'Se OneDrive e iCloud sono sincronizzati sul computer, compaiono nell\'elenco e puoi modificarli da lì.', 'Attenzione: un file eliminato da una cartella sincronizzata sparisce da tutti i dispositivi. Fai la prima prova con un file poco importante.']],
+  ...(HOMEAPP ? [['Versione Claude', ['“Apri versione Claude”, in fondo a Posizioni e in “…”, apre Explorer dentro Claude. La prima volta incolla il link.', 'Le due versioni sono separate: le cartelle aggiunte in una non compaiono nell\'altra.']]] : []),
   ['I tuoi dati', ['Le copie restano nella memoria di questo dispositivo.', HOMEAPP ? 'Se colleghi Google Drive, i dati passano solo tra il dispositivo e Google.' : 'Google Drive passa dal connettore del tuo account Claude.', HOMEAPP ? 'Se elimini Explorer dalla schermata Home, le copie si perdono. Gli originali restano.' : 'Sul telefono le copie si perdono quando chiudi del tutto l\'app Claude. Gli originali restano.']]
 ];
 function help() {
