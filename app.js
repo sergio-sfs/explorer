@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '3.7', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
+const VERSION = '3.8', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
 const HOMEAPP = !!document.querySelector('meta[name=explorer-home]'); // versione indipendente per la schermata Home
 const VTEXT = `Explorer versione ${VERSION} del ${VERSION_DATE}`;
 /* ---------- utilità ---------- */
@@ -299,8 +299,9 @@ const mem = {
 };
 /* ---------- schermata Posizioni ---------- */
 const HOME = { id: '@home', name: 'Posizioni' };
-const PLACES = [['root', 'Google Drive'], ['@recent', 'Drive: recenti'], ['@shared', 'Drive: condivisi con me'], ['@star', 'Drive: speciali'], ['OneDrive', 'OneDrive'], ['iCloud Drive', 'iCloud Drive'], ['Dropbox e altri cloud', 'Dropbox e altri cloud'], ['mem', 'Su questo dispositivo'], ['@pc', 'Questo computer']];
-const homeSrc = { writable: () => false, can: () => false, list: async () => PLACES.filter(([k]) => HOMEAPP ? k !== '@pc' && (k[0] !== '@' || driveOn()) : k !== '@pc' || desktop?.fs || !mobile).map(([id, name]) => ({ src: 'home', id, name, dir: true, sub: HOMEAPP && id === 'root' ? (driveOn() ? driveRW() ? 'Collegato' : 'Collegato, sola lettura' : 'Da collegare') : !desktop?.fs && /^(OneDrive|iCloud|Dropbox|mem)/.test(id) ? 'Aggiungi tu file o cartelle' : '', size: null, mtime: 0, caps: {} })) };
+const PLACES = [['mem', 'Su questo dispositivo'], ['root', 'Google Drive'], ['@recent', 'Drive: recenti'], ['@shared', 'Drive: condivisi con me'], ['@star', 'Drive: speciali'], ['OneDrive', 'OneDrive'], ['iCloud Drive', 'iCloud Drive'], ['Dropbox e altri cloud', 'Dropbox e altri cloud'], ['@pc', 'Questo computer']];
+const placeSub = id => { const t = [...memKids.get('').values()].filter(x => (x.place || '') === (id === 'mem' ? '' : id)), d = t.filter(x => x.dir).length, f = t.length - d; return [d && (d === 1 ? '1 cartella' : d + ' cartelle'), f && f + ' file'].filter(Boolean).join(', ') || 'Aggiungi tu file o cartelle'; };
+const homeSrc = { writable: () => false, can: () => false, list: async () => (await memReady, PLACES).filter(([k]) => HOMEAPP ? k !== '@pc' && (k[0] !== '@' || driveOn()) : k !== '@pc' || desktop?.fs || !mobile).map(([id, name]) => ({ src: 'home', id, name, dir: true, sub: HOMEAPP && id === 'root' ? (driveOn() ? driveRW() ? 'Collegato' : 'Collegato, sola lettura' : 'Da collegare') : !desktop?.fs && /^(OneDrive|iCloud|Dropbox|mem)/.test(id) ? placeSub(id) : '', size: null, mtime: 0, caps: {} })) };
 async function openPlace(p, id) {
   const v = START[id]; if (v) return go(p, [{ id: v[1], name: v[2] }], v[0]);
   if (desktop?.fs && await desktop.permissions.state('full-access') === 'granted') { const f = (await pc.list('@pc')).find(x => x.name.toLowerCase().startsWith(id.toLowerCase().split(' ')[0])); if (f) return go(p, [{ id: '@pc', name: START['@pc'][2] }, { id: f.id, name: f.name }], 'pc'); if (id[0] !== 'D') { toast('Cartella ' + id + ' non trovata su questo computer.'); } return go(p, [{ id: '@pc', name: START['@pc'][2] }], 'pc'); }
