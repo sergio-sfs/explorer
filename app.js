@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '3.8', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
+const VERSION = '3.9', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
 const HOMEAPP = !!document.querySelector('meta[name=explorer-home]'); // versione indipendente per la schermata Home
 const VTEXT = `Explorer versione ${VERSION} del ${VERSION_DATE}`;
 /* ---------- utilità ---------- */
@@ -361,7 +361,7 @@ function draw(p) {
   const pos = s.querySelector('.list')?.scrollTop || 0, same = s.dataset.at === p.src + here(p).id;
   const back = ibtn('back', 'Indietro', () => up(p)); back.disabled = p.path.length < 2;
   const more = ibtn('more', 'Altro', e => { e.stopPropagation(); menu(p, s, more); });
-  const bar = el('div', { className: 'bar' }, back, el('h2', { textContent: here(p).name }), p.pick ? btn('Fine', () => { p.pick = false; p.sel.clear(); draw(p); }, { className: 'done' }) : el('span', { className: 'ends' }, more, closeBtn(p)));
+  const bar = el('div', { className: 'bar' }, back, el('h2', { textContent: here(p).name }), p.pick ? btn('Fine', () => { p.pick = false; p.sel.clear(); draw(p); }, { className: 'done' }) : el('span', { className: 'ends' }, p.src === 'home' ? btn('Aiuto', help, { className: 'hlp' }) : '', more, closeBtn(p)));
   const cr = el('nav', { className: 'crumbs' }, ...p.path.map((c, k) => btn(c.name, () => go(p, p.path.slice(0, k + 1)))));
   const fi = el('input', { type: 'search', placeholder: 'Cerca', value: p.filter, id: 'f' + i, enterKeyHint: 'search' }); fi.setAttribute('aria-label', 'Cerca in questa cartella');
   const list = el('div', { className: 'list' }), acts = el('div', { className: 'acts' });
@@ -450,7 +450,7 @@ function menu(p, s) {
   if (HOMEAPP && p.src === 'drive' && driveOn()) add('Scollega Google Drive', async () => { if (!await ask({ title: 'Scollegare Google Drive?', text: 'Explorer non potrà più leggere il tuo Drive finché non accedi di nuovo. I file su Drive non cambiano.', ok: 'Scollega' })) return; net('https://oauth2.googleapis.com/revoke', { method: 'POST', body: new URLSearchParams({ token: gauth.refresh }) }).catch(() => { }); gsave({ refresh: null, access: null, exp: null }); gchanged(); });
   if (p.src !== 'home') { sep(); for (const [k, t] of [['name', 'Ordina per nome'], ['date', 'Ordina per data'], ['size', 'Ordina per dimensione'], ['type', 'Ordina per tipo']]) add(t, () => { p.sort = k; save(); draw(p); }, p.sort === k); }
   m.append(el('div', { className: 'phone' }, el('hr'), el('p', { textContent: 'Riquadri aperti' }), el('div', { className: 'seg' }, ...[1, 2, 3, 4].map(n => { const b = btn(String(n), () => { closeMenu(); setCount(n); }); b.setAttribute('aria-pressed', n === count); b.setAttribute('aria-label', n + (n === 1 ? ' riquadro' : ' riquadri')); return b; }))));
-  m.append(el('hr'), el('p', { textContent: VTEXT })); s.append(m); m.querySelector('button')?.focus();
+  m.append(el('hr')); add('Aiuto', help); m.append(el('p', { textContent: VTEXT })); s.append(m); m.querySelector('button')?.focus();
 }
 async function newFolder(p) { const n = await ask({ title: 'Nuova cartella', input: 'Nuova cartella', ok: 'Crea' }); if (!n) return; try { if (badName(n)) throw new Error('Il nome contiene caratteri non ammessi.'); if (p.items?.some(x => x.name.toLowerCase() === n.toLowerCase())) throw new Error('Esiste già un elemento con questo nome.'); await SRC[p.src].mkdir(here(p).id, n); load(p); } catch (e) { toast(errText(e)); } }
 function dock() {
@@ -574,6 +574,22 @@ async function render(r, v, live) {
 function drawView(p, s) {
   const it = p.view.item, i = panes.indexOf(p);
   s.replaceChildren(el('div', { className: 'vh' }, ibtn('back', 'Indietro', () => { p.seq++; up(p); if (!p.items) load(p); }), el('strong', { textContent: it.name, title: it.name }), downloads ? btn('Scarica', () => download(it)) : null, /^https:\/\//.test(it.url || '') ? el('a', { href: it.url, target: '_blank', rel: 'noopener', textContent: 'Apri in Drive' }) : null, closeBtn(p)), el('div', { className: 'view' }, p.view.node)); s.dataset.at = ''; drawTabs(); dock();
+}
+
+/* ---------- aiuto ---------- */
+const HELP = [
+  ['Aggiungere e aggiornare cartelle', ['In Posizioni apri “Su questo dispositivo” o un cloud e tocca “Aggiungi file” o “Aggiungi cartella”.', 'Explorer ne tiene una copia. Gli originali non cambiano.', 'Per vedere le novità tocca la freccia circolare accanto alla cartella e sceglila di nuovo.', 'Per togliere una copia: “…”, “Seleziona”, tocca la cartella e poi “Togli dall\'elenco”.']],
+  ['Cercare', ['Scrivi in “Cerca” per filtrare la cartella aperta.', 'Tocca “Cerca … ovunque” in fondo all\'elenco per cercare in tutte le posizioni collegate.', 'Attiva “Anche nel contenuto” per cercare dentro i documenti.']],
+  ['Più riquadri e confronto', ['Apri “…” e scegli da 1 a 4 riquadri. Sul telefono scorri di lato per passare dall\'uno all\'altro; la X ne chiude uno.', 'Apri un file o una cartella in due riquadri e tocca “Confronta”: vedi cosa cambia.']],
+  ['Google Drive', [...(HOMEAPP ? ['La prima volta apri Google Drive in Posizioni e segui i passaggi.', 'Se leggi “sola lettura”, apri Google Drive, tocca “…” e poi “Attiva modifiche su Drive”.'] : []), 'Nuova cartella e caricamento: “…” dentro una cartella di Drive.', 'Rinominare o eliminare: “…”, “Seleziona”, tocca il file e scegli. Gli eliminati vanno nel cestino di Drive.', 'Spostare: seleziona il file, tocca “Sposta…”, apri la destinazione nel riquadro 2, torna al riquadro 1 e tocca “Sposta in 2”.']],
+  ['File dell\'iPhone e iCloud', ['Qui li vedi, cerchi e confronti, ma non puoi modificare gli originali: usa l\'app File di Apple.', 'In File tocca “Sfoglia” e scegli iCloud Drive o iPhone. Tieni premuto un file per Rinomina, Sposta o Elimina.', 'I file eliminati si recuperano da “Sfoglia”, “Eliminati di recente”.', 'Poi torna in Explorer e aggiorna la cartella.']],
+  ['OneDrive', ['Anche qui vedi solo copie. Per modificare usa l\'app OneDrive.', '“+” aggiunge file e cartelle; i tre puntini accanto al file servono per rinominare, spostare o eliminare.', 'Poi torna in Explorer e aggiorna la cartella.']],
+  ['PC e Mac', ['Per modificare i file del computer apri Explorer nell\'app Claude per computer e premi “Installa”.', 'Apri Explorer installato, scegli “Questo computer” e premi “Consenti”.', 'Se OneDrive e iCloud sono sincronizzati sul computer, compaiono nell\'elenco e puoi modificarli da lì.', 'Attenzione: un file eliminato da una cartella sincronizzata sparisce da tutti i dispositivi. Fai la prima prova con un file poco importante.']],
+  ['I tuoi dati', ['Le copie restano nella memoria di questo dispositivo.', HOMEAPP ? 'Se colleghi Google Drive, i dati passano solo tra il dispositivo e Google.' : 'Google Drive passa dal connettore del tuo account Claude.', HOMEAPP ? 'Se elimini Explorer dalla schermata Home, le copie si perdono. Gli originali restano.' : 'Sul telefono le copie si perdono quando chiudi del tutto l\'app Claude. Gli originali restano.']]
+];
+function help() {
+  $('#hb').replaceChildren(...HELP.map(([t, l]) => el('details', { name: 'aiuto' }, el('summary', { textContent: t }), el('ul', {}, ...l.map(x => el('li', { textContent: x }))))), el('p', { className: 'stat', textContent: VTEXT }));
+  $('#help').showModal();
 }
 
 /* ---------- cerca ---------- */
