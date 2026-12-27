@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '3.6', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
+const VERSION = '3.7', VERSION_DATE = '27/12/2026'; // aggiornare a ogni nuova versione
 const HOMEAPP = !!document.querySelector('meta[name=explorer-home]'); // versione indipendente per la schermata Home
 const VTEXT = `Explorer versione ${VERSION} del ${VERSION_DATE}`;
 /* ---------- utilità ---------- */
@@ -57,11 +57,12 @@ async function pool(list, n, fn) { let i = 0; await Promise.all(Array.from({ len
 /* ---------- Google Drive ---------- */
 const use = n => window.claude?.use ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
 let mcp, desktop, downloads, fileArgs = false;
-/* accesso diretto a Google (solo versione per la schermata Home): i dati passano solo tra questo dispositivo e Google, in sola lettura */
-const GKEY = 'explorer.google', GSCOPE = 'https://www.googleapis.com/auth/drive.readonly', GBACK = new URL('./', location.href).href;
+/* accesso diretto a Google (solo versione per la schermata Home): i dati passano solo tra questo dispositivo e Google */
+const GKEY = 'explorer.google', GSCOPE = 'https://www.googleapis.com/auth/drive', GBACK = new URL('./', location.href).href;
 let gauth = {}; if (HOMEAPP) try { gauth = JSON.parse(localStorage.getItem(GKEY)) || {}; } catch { }
 const gsave = o => { Object.assign(gauth, o); for (const k in gauth) if (gauth[k] == null) delete gauth[k]; localStorage.setItem(GKEY, JSON.stringify(gauth)); };
 const gfail = (code, text) => Object.assign(new Error(text), { code });
+const driveRW = () => !HOMEAPP || (gauth.scope || '').split(' ').includes(GSCOPE); // chi ha collegato Drive con la 3.6 resta in sola lettura finché non accede di nuovo
 const b64url = u => toB64(u).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const rnd = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
 const net = (u, o) => fetch(u, o).catch(() => { throw gfail('g_net', 'Google Drive non è raggiungibile: controlla la connessione.'); });
@@ -73,7 +74,7 @@ async function glogin() {
 async function gtoken(body) {
   const r = await net('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ client_id: gauth.id, client_secret: gauth.secret, ...body }) }), j = await r.json().catch(() => ({}));
   if (!r.ok) { if (j.error === 'invalid_grant' && body.grant_type === 'refresh_token') { gsave({ refresh: null, access: null }); throw gfail('g_login', 'Accesso a Google scaduto.'); } throw gfail(j.error || 'g_' + r.status, { invalid_client: 'Google non riconosce ID client o segreto: controlla di averli copiati per intero.', invalid_grant: 'Il codice di accesso è scaduto: tocca di nuovo Accedi con Google.' }[j.error] || j.error_description || 'Google ha rifiutato l\'accesso.'); }
-  gsave({ access: j.access_token, exp: Date.now() + (j.expires_in - 60) * 1000, ...(j.refresh_token ? { refresh: j.refresh_token } : {}) });
+  gsave({ access: j.access_token, exp: Date.now() + (j.expires_in - 60) * 1000, ...(j.refresh_token ? { refresh: j.refresh_token, scope: j.scope || '' } : {}) });
 }
 async function gfinish(code, state) {
   if (!gauth.wait || gauth.wait.state !== state) throw gfail('g_state', 'Questo codice non corrisponde all\'ultimo accesso: tocca di nuovo Accedi con Google.');
@@ -81,23 +82,40 @@ async function gfinish(code, state) {
   if (!gauth.refresh) throw gfail('g_login', 'Google non ha concesso un accesso duraturo: riprova.');
 }
 let grenew = null;
-async function gfetch(path, params, again) {
+async function gfetch(path, params, opt = {}, again) {
   if (!gauth.refresh) throw gfail('g_login', 'Google Drive non è collegato.');
   if (!gauth.access || Date.now() > gauth.exp) await (grenew ??= gtoken({ grant_type: 'refresh_token', refresh_token: gauth.refresh }).finally(() => grenew = null));
-  const r = await net('https://www.googleapis.com/drive/v3/files' + path + '?' + new URLSearchParams({ supportsAllDrives: true, ...params }), { headers: { Authorization: 'Bearer ' + gauth.access } });
+  const r = await net(`https://www.googleapis.com/${opt.upload ? 'upload/' : ''}drive/v3/files` + path + '?' + new URLSearchParams({ supportsAllDrives: true, ...params }), { method: opt.method || 'GET', body: opt.body, headers: { Authorization: 'Bearer ' + gauth.access, ...opt.headers } });
   if (r.ok) return r;
-  if (r.status === 401 && !again) { gsave({ access: null }); return gfetch(path, params, true); }
+  if (r.status === 401 && !again) { gsave({ access: null }); return gfetch(path, params, opt, true); }
   const e = (await r.json().catch(() => ({}))).error, why = e?.errors?.[0]?.reason || '';
   if (/accessNotConfigured|SERVICE_DISABLED/.test(why + JSON.stringify(e?.details || ''))) throw gfail('g_api', 'L\'API Google Drive non è attiva.');
-  if (/insufficient/i.test(why)) throw gfail('g_login', 'Manca il permesso di leggere Google Drive: accedi di nuovo e lascia la spunta.');
-  throw gfail(why || 'g_' + r.status, { exportSizeLimitExceeded: 'File Google troppo grande per essere letto qui: aprilo in Drive.', notFound: 'Non esiste più o non è condiviso con te.' }[why] || (/ateLimit/.test(why) ? ERR.rate_limited : e?.message || 'Google Drive non risponde: riprova tra poco.'));
+  if (/^(insufficientPermissions|insufficientScopes)$/.test(why)) throw gfail('g_login', 'Manca il permesso di usare Google Drive: accedi di nuovo e lascia la spunta.');
+  throw gfail(why || 'g_' + r.status, { exportSizeLimitExceeded: 'File Google troppo grande per essere letto qui: aprilo in Drive.', notFound: 'Non esiste più o non è condiviso con te.', insufficientFilePermissions: 'Il proprietario non ti permette di modificarlo.', storageQuotaExceeded: 'Lo spazio su Google Drive è finito.' }[why] || (/ateLimit/.test(why) ? ERR.rate_limited : e?.message || 'Google Drive non risponde: riprova tra poco.'));
 }
-const GF = 'id,name,mimeType,size,modifiedTime,webViewLink,parents,shortcutDetails(targetId,targetMimeType)';
-const gmap = f => ({ id: f.shortcutDetails?.targetId || f.id, title: f.name, mimeType: f.shortcutDetails?.targetMimeType || f.mimeType, fileSize: f.size, modifiedTime: f.modifiedTime, viewUrl: f.webViewLink, parentId: f.parents?.[0] });
+const GF = 'id,name,mimeType,size,modifiedTime,webViewLink,parents,capabilities(canEdit,canTrash,canMoveItemWithinDrive),shortcutDetails(targetId,targetMimeType)';
+const gmap = f => ({ id: f.shortcutDetails?.targetId || f.id, title: f.name, mimeType: f.shortcutDetails?.targetMimeType || f.mimeType, fileSize: f.size, modifiedTime: f.modifiedTime, viewUrl: f.webViewLink, parentId: f.parents?.[0], capabilities: f.shortcutDetails ? { canEdit: false, canTrash: false, canMoveItemWithinDrive: false } : f.capabilities }); // un collegamento porta l'id dell'originale: niente modifiche da lì
 async function gcall(tool, i) {
   if (tool === 'search_files') { const j = await (await gfetch('', { q: `(${i.query}) and trashed = false`, pageSize: i.pageSize, fields: `nextPageToken,files(${GF})`, includeItemsFromAllDrives: true, ...(i.orderBy && { orderBy: i.orderBy }), ...(i.pageToken && { pageToken: i.pageToken }) })).json(); return { payload: { files: j.files.map(gmap), nextPageToken: j.nextPageToken } }; }
   if (tool === 'get_file_metadata') return { payload: gmap(await (await gfetch('/' + encodeURIComponent(i.fileId), { fields: GF })).json()) };
-  throw new Error('Qui Google Drive è in sola lettura.');
+  if (!driveRW()) throw new Error('Prima tocca “…” e “Attiva modifiche su Drive”.');
+  const send = async (path, method, body, params = {}) => ({ payload: gmap(await (await gfetch(path, { fields: GF, ...params }, { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })).json()) }), id = '/' + encodeURIComponent(i.fileId);
+  if (tool === 'create_file') return send('', 'POST', { name: i.title, mimeType: i.contentMimeType, parents: [i.parentId] });
+  if (tool === 'copy_file') return send(id + '/copy', 'POST', { name: i.title, parents: [i.parentId] });
+  if (tool === 'trash_file') return send(id, 'PATCH', { trashed: true });
+  if (tool === 'update_file') {
+    const move = {}; if (i.parentId) { gparents.clear(); const old = (await (await gfetch(id, { fields: 'parents' })).json()).parents || []; move.addParents = i.parentId; if (old.length) move.removeParents = old.join(','); }
+    return send(id, 'PATCH', i.title ? { name: i.title } : {}, move);
+  }
+  throw new Error('Operazione non prevista.');
+}
+async function gupload(parent, name, bytes, type) {
+  if (!driveRW()) throw new Error('Prima tocca “…” e “Attiva modifiche su Drive”.');
+  const meta = JSON.stringify({ name, mimeType: type, parents: [parent] });
+  if (bytes.length <= 5 * MB) { const b = 'explorer' + rnd(); await gfetch('', { uploadType: 'multipart', fields: 'id' }, { upload: true, method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + b }, body: new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: ${type}\r\n\r\n`, bytes, `\r\n--${b}--`]) }); return; }
+  const to = (await gfetch('', { uploadType: 'resumable', fields: 'id' }, { upload: true, method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type }, body: meta })).headers.get('Location');
+  if (!to?.startsWith('https://www.googleapis.com/')) throw new Error('Google non ha accettato il caricamento.');
+  const r = await net(to, { method: 'PUT', headers: { 'Content-Type': type }, body: new Blob([bytes]) }); if (!r.ok) throw new Error('Caricamento non riuscito: riprova.');
 }
 const gparents = new Map(); // per cercare dentro una sola cartella
 async function ginside(f, folder) { let id = f.parent; for (let i = 0; id && i < 30; i++) { if (id === folder) return true; if (!gparents.has(id)) gparents.set(id, gcall('get_file_metadata', { fileId: id }).then(r => r.payload.parentId, () => null)); id = await gparents.get(id); } return false; }
@@ -118,7 +136,7 @@ async function driveQuery(query, { orderBy, max = 1000, onPage, stop } = {}) {
 }
 const VIRT = { root: 'Il mio Drive', '@shared': 'Condivisi con me', '@star': 'Speciali', '@recent': 'Recenti' };
 const drive = {
-  writable: id => !HOMEAPP && id[0] !== '@',
+  writable: id => id[0] !== '@' && driveRW(),
   list: id => id === '@shared' ? driveQuery('sharedWithMe = true') : id === '@star' ? driveQuery('starred = true') : id === '@recent' ? driveQuery(`mimeType != '${G}folder'`, { orderBy: 'viewedByMeTime desc', max: 100 }) : driveQuery(QIN(id)),
   async read(it) {
     const nat = NATIVE[it.mime];
@@ -134,7 +152,7 @@ const drive = {
   },
   async mkdir(p, name) { return fromDrive((await call('create_file', { title: name, contentMimeType: G + 'folder', parentId: p })).payload); },
   async write(p, name, bytes, mime) {
-    const type = mime || MIME[ext(name)] || 'application/octet-stream', input = { title: name, contentMimeType: type, parentId: p, disableConversionToGoogleType: true };
+    const type = mime || MIME[ext(name)] || 'application/octet-stream', input = { title: name, contentMimeType: type, parentId: p, disableConversionToGoogleType: true }; if (HOMEAPP) return gupload(p, name, bytes, type);
     if (!bytes.length) input.textContent = '';
     else if (bytes.length < 700000) input.base64Content = toB64(bytes);
     else if (!fileArgs) throw new Error('Qui si possono caricare su Drive solo file fino a 700 KB.');
@@ -146,7 +164,7 @@ const drive = {
   rename: (it, name) => call('update_file', { fileId: it.id, title: name }),
   move: (it, p, name) => call('update_file', name === it.name ? { fileId: it.id, parentId: p } : { fileId: it.id, parentId: p, title: name }),
   trash: it => call('trash_file', { fileId: it.id }),
-  can: (it, op) => HOMEAPP ? false : op === 'trash' ? it.caps.canTrash !== false : op === 'move' ? it.caps.canMoveItemWithinDrive !== false : it.caps.canEdit !== false,
+  can: (it, op) => !driveRW() ? false : op === 'trash' ? it.caps.canTrash !== false : op === 'move' ? it.caps.canMoveItemWithinDrive !== false : it.caps.canEdit !== false,
   async locate(it) {
     const path = []; let id = it.parent;
     for (let i = 0; id && i < 30; i++) { let f; try { f = (await call('get_file_metadata', { fileId: id, excludeContentSnippets: true })).payload; } catch { break; } f = f?.file || f; if (!f?.id) break; if (!f.parentId) { path.unshift(/^0A/.test(f.id) ? { id: 'root', name: VIRT.root } : { id: f.id, name: f.title }); break; } path.unshift({ id: f.id, name: f.title }); id = f.parentId; }
@@ -282,7 +300,7 @@ const mem = {
 /* ---------- schermata Posizioni ---------- */
 const HOME = { id: '@home', name: 'Posizioni' };
 const PLACES = [['root', 'Google Drive'], ['@recent', 'Drive: recenti'], ['@shared', 'Drive: condivisi con me'], ['@star', 'Drive: speciali'], ['OneDrive', 'OneDrive'], ['iCloud Drive', 'iCloud Drive'], ['Dropbox e altri cloud', 'Dropbox e altri cloud'], ['mem', 'Su questo dispositivo'], ['@pc', 'Questo computer']];
-const homeSrc = { writable: () => false, can: () => false, list: async () => PLACES.filter(([k]) => HOMEAPP ? k !== '@pc' && (k[0] !== '@' || driveOn()) : k !== '@pc' || desktop?.fs || !mobile).map(([id, name]) => ({ src: 'home', id, name, dir: true, sub: HOMEAPP && id === 'root' ? (driveOn() ? 'Collegato, sola lettura' : 'Da collegare') : !desktop?.fs && /^(OneDrive|iCloud|Dropbox|mem)/.test(id) ? 'Aggiungi tu file o cartelle' : '', size: null, mtime: 0, caps: {} })) };
+const homeSrc = { writable: () => false, can: () => false, list: async () => PLACES.filter(([k]) => HOMEAPP ? k !== '@pc' && (k[0] !== '@' || driveOn()) : k !== '@pc' || desktop?.fs || !mobile).map(([id, name]) => ({ src: 'home', id, name, dir: true, sub: HOMEAPP && id === 'root' ? (driveOn() ? driveRW() ? 'Collegato' : 'Collegato, sola lettura' : 'Da collegare') : !desktop?.fs && /^(OneDrive|iCloud|Dropbox|mem)/.test(id) ? 'Aggiungi tu file o cartelle' : '', size: null, mtime: 0, caps: {} })) };
 async function openPlace(p, id) {
   const v = START[id]; if (v) return go(p, [{ id: v[1], name: v[2] }], v[0]);
   if (desktop?.fs && await desktop.permissions.state('full-access') === 'granted') { const f = (await pc.list('@pc')).find(x => x.name.toLowerCase().startsWith(id.toLowerCase().split(' ')[0])); if (f) return go(p, [{ id: '@pc', name: START['@pc'][2] }, { id: f.id, name: f.name }], 'pc'); if (id[0] !== 'D') { toast('Cartella ' + id + ' non trovata su questo computer.'); } return go(p, [{ id: '@pc', name: START['@pc'][2] }], 'pc'); }
@@ -311,6 +329,7 @@ async function load(p) {
     const items = await SRC[p.src].list(here(p).id); if (seq !== p.seq) return; if (p.src === 'mem' && !memTop(here(p).id) && !memKids.has(here(p).id)) return go(p, [HOME, { id: '', name: START.mem[2] }], 'mem'); p.items = items;
   } catch (e) { if (seq !== p.seq) return; if (e?.code === 'g_login' || e?.code === 'g_api') { p.gate = e.code === 'g_api' ? 'gapi' : 'google'; return draw(p); } p.err = errText(e) + (e?.code ? ` (codice: ${e.code})` : ''); }
   draw(p);
+  panes.slice(0, count).forEach(x => x !== p && x.sel.size && x.items && !x.view && x.rows?.()); // aggiorna “Sposta in…” negli altri riquadri
 }
 const withHome = path => path[0].id === '@home' ? path : [HOME, ...path];
 const go = (p, path, src = p.src) => { p.path = withHome(path); p.src = here(p).id === '@home' ? 'home' : src; p.filter = ''; return load(p); };
@@ -352,6 +371,7 @@ function draw(p) {
     const can = op => c.every(x => S.can(x, op)), others = [...Array(count).keys()].filter(k => k !== i);
     acts.replaceChildren(...[el('b', { textContent: c.length + ' sel.' }), ...others.map(k => btn('Copia in ' + (k + 1), () => transfer(p, c, panes[k], false))),
       ...(p.src !== 'mem' && can('move') ? others.filter(k => panes[k].src === p.src).map(k => btn('Sposta in ' + (k + 1), () => transfer(p, c, panes[k], true))) : []),
+      count === 1 && p.src !== 'mem' && can('move') ? btn('Sposta…', () => { setCount(2); show(1); toast('Apri qui la cartella di destinazione, poi torna al riquadro 1 e tocca “Sposta in 2”.', 9000); }) : null,
       c.length === 2 && !c.some(x => x.dir) ? btn('Confronta i due', () => { compareFiles(c[0], c[1]); $('#cpick').hidden = true; }) : null, one && !c[0].dir && downloads ? btn('Scarica', () => download(c[0])) : null,
       one && can('edit') ? btn('Rinomina', () => rename(p, c[0])) : null, can('trash') ? btn(p.src === 'mem' ? "Togli dall'elenco" : 'Elimina', () => remove(p, c)) : null, btn('Deseleziona', () => { p.sel.clear(); rows(); })].filter(Boolean));
   };
@@ -425,6 +445,7 @@ function menu(p, s) {
   if (tk) add('Aggiorna “' + tk.name + '”', () => refresh(p, tk)); else add('Aggiorna', () => { if (p.src === 'pc') roots = null; load(p); });
   if (p.src === 'mem' && memKids.get('').size) add('Elimina tutte le copie', async () => { const all = [...memKids.get('').values()], tot = all.flatMap(t => leaves(t.id)).reduce((n, [, f]) => n + (f.lost ? 0 : f.size), 0); if (!await ask({ title: 'Eliminare tutte le copie?', text: `Explorer dimentica ${all.length} elementi e libera circa ${fmtSize(tot)}. I file originali restano al loro posto.`, ok: 'Elimina copie' })) return; for (const t of all) await mem.trash(t); load(p); });
   if (HOMEAPP && p.src === 'drive' && [...memKids.get('').values()].some(x => x.place === 'Google Drive')) add('File scelti a mano', () => go(p, [topOf('Google Drive')], 'mem'));
+  if (HOMEAPP && p.src === 'drive' && driveOn() && !driveRW()) add('Attiva modifiche su Drive', async () => { if (await ask({ title: 'Attivare le modifiche?', text: 'Google ti chiederà di accedere di nuovo e di permettere a Explorer di modificare i file di Drive. Explorer lo farà solo quando lo chiedi tu, e ciò che elimini va nel cestino di Drive.', ok: 'Accedi con Google' })) glogin().catch(e => toast(errText(e))); });
   if (HOMEAPP && p.src === 'drive' && driveOn()) add('Scollega Google Drive', async () => { if (!await ask({ title: 'Scollegare Google Drive?', text: 'Explorer non potrà più leggere il tuo Drive finché non accedi di nuovo. I file su Drive non cambiano.', ok: 'Scollega' })) return; net('https://oauth2.googleapis.com/revoke', { method: 'POST', body: new URLSearchParams({ token: gauth.refresh }) }).catch(() => { }); gsave({ refresh: null, access: null, exp: null }); gchanged(); });
   if (p.src !== 'home') { sep(); for (const [k, t] of [['name', 'Ordina per nome'], ['date', 'Ordina per data'], ['size', 'Ordina per dimensione'], ['type', 'Ordina per tipo']]) add(t, () => { p.sort = k; save(); draw(p); }, p.sort === k); }
   m.append(el('div', { className: 'phone' }, el('hr'), el('p', { textContent: 'Riquadri aperti' }), el('div', { className: 'seg' }, ...[1, 2, 3, 4].map(n => { const b = btn(String(n), () => { closeMenu(); setCount(n); }); b.setAttribute('aria-pressed', n === count); b.setAttribute('aria-label', n + (n === 1 ? ' riquadro' : ' riquadri')); return b; }))));
@@ -448,7 +469,7 @@ function gsetup(p) {
     el('ol', {}, el('li', {}, 'Apri ', ext_('la pagina di Google', 'https://console.cloud.google.com/auth/overview/personal'), ', scegli “Applicazione web” e come URI di reindirizzamento incolla questo indirizzo: ', el('code', { textContent: GBACK }), btn('Copia indirizzo', () => navigator.clipboard.writeText(GBACK).then(() => toast('Copiato.'), () => toast('Copialo a mano dal testo.')))),
       el('li', {}, 'Scarica il file JSON che Google ti offre alla fine e aprilo qui, oppure copia ID e segreto nei campi.', btn('Apri file JSON', () => json.click()), json, fld('id', 'ID client', 'text'), fld('secret', 'Segreto del client', 'password')),
       el('li', {}, 'Nello stesso progetto ', ext_('attiva l\'API Google Drive', 'https://console.cloud.google.com/apis/library/drive.googleapis.com'), '.')));
-  return el('div', { className: 'msg gs' }, el('b', { textContent: 'Collega Google Drive' }), el('p', { textContent: 'Explorer potrà solo leggere. I dati passano solo tra questo dispositivo e Google.' }), form,
+  return el('div', { className: 'msg gs' }, el('b', { textContent: 'Collega Google Drive' }), el('p', { textContent: 'Potrai anche rinominare, spostare, caricare e mettere nel cestino, solo quando lo chiedi tu. I dati passano solo tra questo dispositivo e Google.' }), form,
     el('div', {}, btn('Accedi con Google', start, { className: 'main' }), gauth.wait && Date.now() - gauth.wait.at < 6e5 ? btn('Incolla codice', paste) : '', btn('Scegli i file a mano', () => go(p, [topOf('Google Drive')], 'mem'))));
 }
 function gate(p) {
