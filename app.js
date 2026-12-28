@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '3.17', VERSION_DATE = '28/12/2026'; // aggiornare a ogni nuova versione
+const VERSION = '3.18', VERSION_DATE = '28/12/2026'; // aggiornare a ogni nuova versione
 const HOMEAPP = !!document.querySelector('meta[name=explorer-home]'); // versione indipendente per la schermata Home
 const VTEXT = `Explorer versione ${VERSION} del ${VERSION_DATE}`;
 /* ---------- utilità ---------- */
@@ -397,7 +397,6 @@ const mem = {
 /* ---------- recenti: un solo elenco per tutte le posizioni ---------- */
 const RKEY = 'explorer.recenti', ODAYS = ['pdf', 'docx', 'xlsx', 'pptx', 'jpg']; // OneDrive non ha un elenco dei recenti: si chiedono gli ultimi modificati per tipo
 const opened = () => { try { return JSON.parse(localStorage.getItem(RKEY)) || []; } catch { return []; } };
-const memFind = id => { const i = id.lastIndexOf('/'); return memKids.get(i < 0 ? '' : id.slice(0, i))?.get(id.slice(i + 1)); };
 async function remember(it) { // resta solo su questo dispositivo
   const at = Date.now(), { src, id, name, size, mime, mtime, url, parent, native, caps } = it; let fp = it.fp;
   if (src === 'one' && fp == null) fp = (await one.locate(it)).slice(1).map(c => c.name).join('/');
@@ -409,8 +408,21 @@ const rec = {
   can: (it, op) => op !== 'move' && it.src !== 'mem' && SRC[it.src].can(it, op),
   read: (it, soft) => SRC[it.src].read(it, soft), rename: (it, n) => SRC[it.src].rename(it, n), trash: it => SRC[it.src].trash(it), locate: it => SRC[it.src].locate(it),
   from: it => it.src === 'drive' ? 'Google Drive' : it.src === 'one' ? 'OneDrive' : it.src === 'pc' ? 'Questo computer' : (c => c ? c + ' (copia)' : 'Su questo dispositivo')(memKids.get('').get(it.id.split('/')[0])?.place),
+  /* da dove si arriva: Recenti parte filtrato su quella posizione o cartella */
+  scope(p) {
+    if (p.src === 'rec') return p.scope; if (p.src === 'home') return null; if (p.src !== 'mem') return { name: rec.from({ src: p.src }) };
+    const c = p.path.find(x => x.id !== '@home' && !memTop(x.id)); if (c) return { id: here(p).id, name: here(p).name };
+    const pl = p.path.find(x => x.id.startsWith(CL)); return { name: pl ? pl.id.slice(CL.length) + ' (copia)' : START.mem[2] };
+  },
+  inside: (it, sc) => !sc || (sc.id ? it.src === 'mem' && it.id.startsWith(sc.id + '/') : rec.from(it) === sc.name),
+  /* ciò che è sul dispositivo: subito, senza aspettare i cloud. Senza data di apertura vale quella di modifica */
+  local(all = new Map()) {
+    for (const kids of memKids.values()) for (const f of kids.values()) if (!f.dir && !f.lost) all.set('mem' + f.id, { ...f, at: f.mtime || 0, picked: undefined });
+    for (const x of opened()) { const k = 'mem' + x.id; if (x.src === 'mem' && all.has(k)) all.get(k).at = Math.max(x.at, all.get(k).at); }
+    return [...all.values()].sort((a, b) => b.at - a.at);
+  },
   async list() {
-    await Promise.all([memReady, ready.desktop, HOMEAPP || Promise.race([ready.mcp, new Promise(ok => setTimeout(ok, 15000))])]); const all = new Map(), miss = [];
+    await Promise.all([memReady, ready.desktop, HOMEAPP || Promise.race([ready.mcp, new Promise(ok => setTimeout(ok, 15000))])]); const all = new Map(), miss = []; rec.local(all);
     const put = (it, at) => { const k = it.src + it.id, o = all.get(k); all.set(k, { ...(o || it), at: Math.max(at, o?.at || 0), picked: undefined }); };
     const ask1 = (name, job, d) => Promise.race([job(), new Promise((_, no) => setTimeout(() => no(new Error('non risponde')), 30000))]).then(() => drvSet('ok', '', d), e => { miss.push(name); drvFail(e, d); });
     const drv1 = () => ask1('Google Drive', async () => (await drive.list('@recent')).forEach(f => put(f, f.viewed || f.mtime)), drv);
@@ -420,10 +432,9 @@ const rec = {
     }, odv);
     if (HOMEAPP) { if (driveOn()) await drv1(); } else if (!mcp) miss.push('Google Drive', 'OneDrive'); else if (drv.s === 'ok' && odv.s === 'ok') await Promise.all([drv1(), one1()]); else { await drv1(); await one1(); } // la prima volta uno alla volta: Claude chiede un consenso per volta
     for (const x of opened()) {
-      if (x.src === 'mem') { const f = memFind(x.id); if (f && !f.dir) put(f, x.at); }
-      else if (x.src === 'pc' ? desktop?.fs : x.src === 'one' ? oneOn() : x.src === 'drive' && driveOn()) put({ ...x, caps: x.caps || {} }, x.at);
+      if (x.src === 'mem') continue; if (x.src === 'pc' ? desktop?.fs : x.src === 'one' ? oneOn() : x.src === 'drive' && driveOn()) put({ ...x, caps: x.caps || {} }, x.at);
     }
-    rec.missing = miss; return [...all.values()].sort((a, b) => b.at - a.at).slice(0, 150);
+    rec.missing = miss; return [...all.values()].sort((a, b) => b.at - a.at);
   }
 };
 
@@ -452,6 +463,7 @@ function checkDrive() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && panes.slice(0, count).some(p => p.src === 'home')) { checkDrive(); checkOne(); } });
 const homeSrc = { writable: () => false, can: () => false, list: async () => (await memReady, PLACES).filter(([k]) => HOMEAPP ? k !== '@pc' && (k[0] !== '@' || k === '@recent' || driveOn()) : k !== '@pc' || desktop?.fs || !mobile).map(([id, name]) => ({ src: 'home', id, name, dir: true, get sub() { return id === '@recent' ? 'Da tutte le posizioni' : id === 'root' ? drvText() : id === 'OneDrive' && oneOn() ? stText(odv) + (placeSub(id) ? ' - copie: ' + placeSub(id) : '') : !desktop?.fs && /^(OneDrive|iCloud|Dropbox|mem)/.test(id) ? copies(id) : ''; }, size: null, mtime: 0, caps: {} })) };
 async function openPlace(p, id) {
+  if (id === '@recent') p.scope = rec.scope(p);
   if (id === 'OneDrive' && oneOn()) return go(p, [ONEROOT], 'one');
   const v = START[id]; if (v) return go(p, [{ id: v[1], name: v[2] }], v[0]);
   if (desktop?.fs && await desktop.permissions.state('full-access') === 'granted') { const f = (await pc.list('@pc')).find(x => x.name.toLowerCase().startsWith(id.toLowerCase().split(' ')[0])); if (f) return go(p, [{ id: '@pc', name: START['@pc'][2] }, { id: f.id, name: f.name }], 'pc'); toast(id + ': nessuna cartella sincronizzata trovata su questo computer.', 7000); }
@@ -478,7 +490,8 @@ async function load(p) {
     if (p.src === 'pc') { await ready.desktop; if (!desktop?.fs) p.gate = 'pc'; else if (await desktop.permissions.state('full-access') !== 'granted') p.gate = 'perm'; }
     if (p.src === 'one') p.path.slice(2).forEach((c, i) => { one.names.set(c.id, c.name); oneUp.set(c.id, p.path[i + 1].id); });
     if (p.gate) { if (seq === p.seq) draw(p); return; }
-    const items = await SRC[p.src].list(here(p).id); if (seq !== p.seq) return; if (p.src === 'mem' && !memTop(here(p).id) && !memKids.has(here(p).id)) return go(p, [HOME, p.path.find(c => c.id.startsWith(CL)) || topOf('')], 'mem'); p.items = items; if (p.src === 'home') { checkDrive(); checkOne(); } if (p.src === 'one') { p.read = Date.now(); drvSet('ok', '', odv); } if (p.src === 'drive') { p.read = Date.now(); drvSet('ok'); }
+    if (p.src === 'rec') { await memReady; if (seq !== p.seq) return; p.items = rec.local(); p.part = true; draw(p); } // il resto arriva dopo
+    const items = await SRC[p.src].list(here(p).id); if (seq !== p.seq) return; p.part = false; if (p.src === 'mem' && !memTop(here(p).id) && !memKids.has(here(p).id)) return go(p, [HOME, p.path.find(c => c.id.startsWith(CL)) || topOf('')], 'mem'); p.items = items; if (p.src === 'home') { checkDrive(); checkOne(); } if (p.src === 'one') { p.read = Date.now(); drvSet('ok', '', odv); } if (p.src === 'drive') { p.read = Date.now(); drvSet('ok'); }
   } catch (e) { if (seq !== p.seq) return; if (p.src === 'drive') drvFail(e); if (p.src === 'one') drvFail(e, odv); if (e?.code === 'g_login' || e?.code === 'g_api') { p.gate = e.code === 'g_api' ? 'gapi' : 'google'; return draw(p); } p.err = errText(e) + (e?.code ? ` (codice: ${e.code})` : ''); }
   draw(p);
   panes.slice(0, count).forEach(x => x !== p && x.sel.size && x.items && !x.view && x.rows?.()); // aggiorna “Sposta in…” negli altri riquadri
@@ -487,7 +500,7 @@ const withHome = path => path[0].id === '@home' ? path : [HOME, ...path];
 const go = (p, path, src = p.src) => { p.path = withHome(path); p.src = here(p).id === '@home' ? 'home' : src; p.filter = ''; return load(p); };
 const up = p => { if (p.view) { closeView(p); draw(p); } else if (p.path.length > 1) go(p, p.path.slice(0, -1)); };
 const COLL = new Intl.Collator('it', { numeric: true, sensitivity: 'base' });
-const visible = p => { const f = p.filter.trim(), ok = isWild(f) ? wildcard(f) : n => fold(n).includes(fold(f)); return sorted(p, (p.items || []).filter(i => ok(i.name))); };
+const visible = p => { const f = p.filter.trim(), ok = isWild(f) ? wildcard(f) : n => fold(n).includes(fold(f)); const l = sorted(p, (p.items || []).filter(i => ok(i.name) && (p.src !== 'rec' || rec.inside(i, p.scope)))); return p.src === 'rec' ? l.slice(0, 200) : l; };
 function sorted(p, l) {
   const a = l.slice();
   if (here(p).id === '@recent' && p.sort === 'name' || here(p).id === '@pc' || p.src === 'home') return a;
@@ -533,7 +546,7 @@ function draw(p) {
     if (p.gate) return list.replaceChildren(gate(p));
     if (!p.items) return list.replaceChildren(msg('', p.src === 'drive' || p.src === 'one' ? (n => `Leggo ${n}…` + (p.wait ? ` Se Claude ti chiede il permesso di usare ${p.src === 'one' ? M365 : n}, tocca Consenti.` : ''))(p.src === 'one' ? 'OneDrive' : 'Google Drive') : p.src === 'rec' ? 'Leggo i recenti…' + (HOMEAPP ? '' : ' Se Claude ti chiede il permesso, tocca Consenti.') : 'Leggo la cartella…'));
     const v = flat(p), foot = p.filter.trim() ? btn(`Cerca “${p.filter.trim()}” ovunque`, () => everywhere(p.filter), { className: 'all' }) : '';
-    if (!v.length) list.replaceChildren(p.src === 'mem' && memTop(here(p).id) && !p.filter ? pickMsg(p) : msg('', p.filter ? p.src === 'mem' ? 'Nessun elemento con questo nome, nemmeno nelle sottocartelle.' : 'Nessun elemento con questo nome in questa cartella. Per cercare anche nelle sottocartelle tocca qui sotto.' : p.src === 'rec' ? 'Ancora nessun file recente. Qui trovi i file che apri in Explorer' + (HOMEAPP && !driveOn() ? '.' : ' e quelli recenti dei cloud collegati.') : 'Cartella vuota.'), foot);
+    if (!v.length) list.replaceChildren(p.src === 'mem' && memTop(here(p).id) && !p.filter ? pickMsg(p) : msg('', p.filter ? p.src === 'mem' ? 'Nessun elemento con questo nome, nemmeno nelle sottocartelle.' : 'Nessun elemento con questo nome in questa cartella. Per cercare anche nelle sottocartelle tocca qui sotto.' : p.src === 'rec' ? p.part ? 'Leggo i recenti…' : 'Nessun file recente qui.' : 'Cartella vuota.'), foot);
     else list.replaceChildren(...v.slice(0, p.shown).map(f => {
       const it = f.it, h = p.src === 'home', cb = el('input', { type: 'checkbox', checked: p.sel.has(it.id) }); cb.setAttribute('aria-label', 'Seleziona ' + it.name);
       const o = p.open.get(it.id), ch = it.dir && !h && here(p).id !== '@pc' ? ibtn('next', (o ? 'Chiudi ' : 'Espandi ') + it.name, async () => {
@@ -550,10 +563,16 @@ function draw(p) {
     }), v.length > p.shown ? btn(`Mostra altri (${v.length - p.shown})`, () => { p.shown += 500; rows(); }, { className: 'all' }) : '', p.items.partial ? el('p', { className: 'stat', textContent: 'Elenco parziale: usa Cerca per trovare il resto.' }) : '', p.src === 'mem' && memTop(here(p).id) && !p.filter ? el('div', { className: 'addrow' }, btn('Aggiungi file', () => pick(p, '#pf')), btn('Aggiungi cartella', () => pick(p, '#pd'))) : '', foot, HOMEAPP && p.src === 'home' && !p.filter ? btn('Apri versione Claude', openClaude, { className: 'all' }) : '', p.src === 'home' ? el('p', { className: 'stat ver', textContent: VTEXT }) : '');
     drawActs();
   }
-  const place = p.src === 'mem' && p.path.find(c => c.id.startsWith(CL))?.id.slice(CL.length), state = place ? el('p', { className: 'tip st', textContent: place === 'OneDrive' && oneOn() ? 'Copie aggiunte a mano, non aggiornate da OneDrive.' : `Non collegato a ${place === 'Dropbox e altri cloud' ? 'questi cloud' : place}. Qui vedi solo le copie che hai aggiunto tu, non l'elenco del cloud.` }, place === 'OneDrive' && oneOn() ? btn('Vai a OneDrive', () => go(p, [ONEROOT], 'one'), { className: 'go' }) : SITES[place] ? el('a', { className: 'go', href: SITES[place][1], target: '_blank', rel: 'noopener', textContent: SITES[place][0] }) : null) : (p.src === 'drive' || p.src === 'one') && p.items ? el('p', { className: 'live', textContent: `Collegato: elenco letto da ${p.src === 'one' ? 'OneDrive' : 'Google Drive'} alle ${hhmm(p.read)}` }) : p.src === 'rec' && p.items ? el('p', { className: 'live', textContent: [HOMEAPP ? driveOn() ? 'File aperti in Explorer e ultimi visti su Google Drive.' : 'File aperti in Explorer.' : 'File aperti in Explorer, ultimi visti su Google Drive e ultimi modificati su OneDrive.', rec.missing.length ? 'Non letti ora: ' + rec.missing.join(' e ') + '.' : ''].filter(Boolean).join(' ') }) : '';
+  const place = p.src === 'mem' && p.path.find(c => c.id.startsWith(CL))?.id.slice(CL.length), state = place ? el('p', { className: 'tip st', textContent: place === 'OneDrive' && oneOn() ? 'Copie aggiunte a mano, non aggiornate da OneDrive.' : `Non collegato a ${place === 'Dropbox e altri cloud' ? 'questi cloud' : place}. Qui vedi solo le copie che hai aggiunto tu, non l'elenco del cloud.` }, place === 'OneDrive' && oneOn() ? btn('Vai a OneDrive', () => go(p, [ONEROOT], 'one'), { className: 'go' }) : SITES[place] ? el('a', { className: 'go', href: SITES[place][1], target: '_blank', rel: 'noopener', textContent: SITES[place][0] }) : null) : (p.src === 'drive' || p.src === 'one') && p.items ? el('p', { className: 'live', textContent: `Collegato: elenco letto da ${p.src === 'one' ? 'OneDrive' : 'Google Drive'} alle ${hhmm(p.read)}` }) : p.src === 'rec' && p.items ? recBar(p) : '';
   p.rows = rows; const tip = HOMEAPP && mobile && !(navigator.standalone || matchMedia('(display-mode: standalone)').matches) ? el('p', { className: 'tip', textContent: 'Per conservare le cartelle aggiungi Explorer alla schermata Home (Condividi, poi “Aggiungi alla schermata Home”) e aprilo sempre da lì.' }) : '';
   s.replaceChildren(bar, cr, el('div', { className: 'filter' }, icon('find'), fi), p.src === 'home' || p.src === 'rec' ? '' : pathBar(p), state, tip, list, acts); rows(); cr.scrollLeft = 1e5;
   s.dataset.at = p.src + here(p).id; if (same) list.scrollTop = pos; drawTabs(); dock();
+}
+function recBar(p) { // filtri: tutti, la cartella da cui si arriva, le posizioni presenti
+  const seen = [START.mem[2], ...new Set(p.items.map(rec.from))], sc = p.scope, l = [null, ...(sc?.id ? [sc] : []), ...[...new Set(sc && !sc.id ? [...seen, sc.name] : seen)].map(name => ({ name }))], on = x => x ? sc && x.name === sc.name && (x.id || '') === (sc.id || '') : !sc;
+  const chips = el('div', { className: 'chips' }, ...l.map(x => { const b = btn(x ? x.name : 'Tutti', () => { p.scope = x; p.sel.clear(); p.shown = 300; draw(p); }); b.setAttribute('aria-pressed', !!on(x)); return b; }));
+  const cloud = !sc || (!sc.id && /^(Google Drive|OneDrive)$/.test(sc.name)), note = p.part && cloud && (!HOMEAPP || driveOn()) ? 'Leggo anche i cloud collegati…' : cloud && rec.missing.length ? 'Non letti ora: ' + rec.missing.join(' e ') + '.' : '';
+  return el('div', {}, chips, note ? el('p', { className: 'live', textContent: note }) : null);
 }
 const pathBar = p => { const t = folderPath(p), s = el('span', { textContent: t, title: t }); return el('div', { className: 'pth' }, s, ibtn('copy', 'Copia percorso', () => copyText(t))); };
 const closeBtn = p => count > 1 ? ibtn('x', 'Chiudi riquadro ' + (panes.indexOf(p) + 1), () => closePane(p)) : '';
@@ -748,7 +767,7 @@ async function render(r, v, live) {
 }
 function drawView(p, s) {
   const it = p.view.item, i = panes.indexOf(p);
-  s.replaceChildren(el('div', { className: 'vh' }, ibtn('back', 'Indietro', () => { p.seq++; up(p); if (!p.items) load(p); }), el('strong', { textContent: it.name, title: it.name }), ibtn('copy', 'Percorso', () => showPath([it])), downloads ? btn('Scarica', () => download(it)) : null, /^https:\/\//.test(it.url || '') ? el('a', { href: it.url, target: '_blank', rel: 'noopener', textContent: it.src === 'one' ? 'Apri in OneDrive' : 'Apri in Drive' }) : null, closeBtn(p)), el('div', { className: 'view' }, p.view.node)); s.dataset.at = ''; drawTabs(); dock();
+  s.replaceChildren(el('div', { className: 'vh' }, ibtn('back', 'Indietro', () => { p.seq++; up(p); if (!p.items || p.part) load(p); }), el('strong', { textContent: it.name, title: it.name }), ibtn('copy', 'Percorso', () => showPath([it])), downloads ? btn('Scarica', () => download(it)) : null, /^https:\/\//.test(it.url || '') ? el('a', { href: it.url, target: '_blank', rel: 'noopener', textContent: it.src === 'one' ? 'Apri in OneDrive' : 'Apri in Drive' }) : null, closeBtn(p)), el('div', { className: 'view' }, p.view.node)); s.dataset.at = ''; drawTabs(); dock();
 }
 
 /* ---------- percorso completo ---------- */
@@ -780,7 +799,7 @@ const HELP = [
   ['Cosa vuol dire “Collegato”', ['Google Drive: a ogni apertura di Posizioni Explorer fa una lettura di prova e scrive se è collegato e quando l\'ha verificato.', HOMEAPP ? 'OneDrive collegato si trova nella versione Claude. Qui, come iCloud e gli altri cloud, contiene solo le copie che aggiungi tu, e l\'elenco può essere incompleto o vecchio.' : 'OneDrive è collegato attraverso il connettore Microsoft 365 di Claude, con la stessa verifica. iCloud e gli altri cloud no: contengono solo le copie che aggiungi tu, e l\'elenco può essere incompleto o vecchio.', 'Dentro ogni cloud c\'è un pulsante, per esempio “Apri OneDrive”, che apre il cloud vero fuori da Explorer.', 'Quando aggiungi qualcosa a un cloud, Explorer ti chiede da dove arriva, perché l\'iPhone non lo comunica.', 'Se una cartella è nel posto sbagliato: “…”, “Seleziona”, toccala e scegli “Cambia posizione”.']],
   ['Aggiungere e aggiornare cartelle', ['In Posizioni apri “Su questo dispositivo” o un cloud e tocca “Aggiungi file” o “Aggiungi cartella”.', 'Explorer ne tiene una copia. Gli originali non cambiano.', 'Per vedere le novità tocca la freccia circolare accanto alla cartella e sceglila di nuovo.', 'Per togliere una copia: “…”, “Seleziona”, tocca la cartella e poi “Togli dall\'elenco”.']],
   ['Cercare', ['Scrivi in “Cerca” per cercare nella cartella aperta. In quelle aggiunte da te cerca anche nelle sottocartelle.', 'Tocca “Cerca … ovunque” in fondo all\'elenco per cercare in tutte le posizioni collegate.', 'Con * e ? cerchi per modello, come in Windows: * vale per qualsiasi testo, ? per un solo carattere. “*fatt*.pdf” trova i PDF con “fatt” nel nome, “fatt*” quelli che iniziano così.', 'Maiuscole e accenti non contano.', 'Su Google Drive, senza *, si trova solo l\'inizio delle parole: per cercare anche in mezzo scrivi *parola*. Può richiedere più tempo.', 'Attiva “Anche nel contenuto” per cercare dentro i documenti (senza * e ?).']],
-  ['Recenti', ['Un solo elenco per tutte le posizioni: sotto ogni file leggi da dove arriva.', 'Vedi i file che apri in Explorer' + (HOMEAPP ? ' e, se Google Drive è collegato, gli ultimi che hai visto lì.' : ', gli ultimi visti su Google Drive e gli ultimi modificati su OneDrive (PDF, Word, Excel, PowerPoint e foto JPG).'), 'I file aperti fuori da Explorer, per esempio nell\'app File, non compaiono: l\'iPhone non lo comunica.', '“…”, “Seleziona”, tocca un file e poi “Cartella” per aprire la posizione in cui si trova.']],
+  ['Recenti', ['Un solo elenco per tutte le posizioni: sotto ogni file leggi da dove arriva.', 'Se arrivi da una cartella o da una posizione vedi prima i suoi file. Con i pulsanti in alto passi a “Tutti” o a un\'altra posizione.', 'Vedi i file aggiunti sul dispositivo, dal più nuovo (data di apertura in Explorer o di modifica)' + (HOMEAPP ? ' e, se Google Drive è collegato, gli ultimi che hai visto lì.' : ', gli ultimi visti su Google Drive e gli ultimi modificati su OneDrive (PDF, Word, Excel, PowerPoint e foto JPG).'), 'Aprire un file fuori da Explorer, per esempio nell\'app File, non lo sposta in cima: l\'iPhone non lo comunica.', '“…”, “Seleziona”, tocca un file e poi “Cartella” per aprire la posizione in cui si trova.']],
   ['Percorso completo', ['Sotto “Cerca” vedi il percorso della cartella aperta: il pulsante accanto lo copia.', 'Per un file o più: “…”, “Seleziona”, tocca i file e poi “Percorso”. Lo trovi anche nei risultati della ricerca e nel file aperto.', 'Per i file di Google Drive puoi copiare anche il link.', 'Su iPhone, OneDrive e iCloud il percorso parte dalla cartella che hai scelto: quello interno non viene comunicato. Sul computer è quello vero del disco.']],
   ['Più riquadri e confronto', ['Apri “…” e scegli da 1 a 4 riquadri. Sul telefono scorri di lato per passare dall\'uno all\'altro; la X ne chiude uno.', 'Apri un file o una cartella in due riquadri e tocca “Confronta”: vedi cosa cambia.']],
   ['Google Drive', [...(HOMEAPP ? ['La prima volta apri Google Drive in Posizioni e segui i passaggi.', 'Se leggi “sola lettura”, apri Google Drive, tocca “…” e poi “Attiva modifiche su Drive”.'] : []), 'Nuova cartella e caricamento: “…” dentro una cartella di Drive.', 'Rinominare o eliminare: “…”, “Seleziona”, tocca il file e scegli. Gli eliminati vanno nel cestino di Drive.', 'Spostare: seleziona il file, tocca “Sposta…”, apri la destinazione nel riquadro 2, torna al riquadro 1 e tocca “Sposta in 2”.']],
